@@ -1,0 +1,11 @@
+api_version = 1
+id = "mobile_al_blight_and_tax"
+name = "City of Mobile, AL — Tax Delinquent Parcels & Municipal Liens"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01097"]
+allowed_hosts = ["maps.cityofmobile.gov"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 300

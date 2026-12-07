@@ -1,0 +1,11 @@
+api_version = 1
+id = "dothan_al_tax_delinquent"
+name = "Dothan / Houston County, AL — State-Held Tax-Delinquent Parcels"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01069"]
+allowed_hosts = ["services.arcgis.com"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 300

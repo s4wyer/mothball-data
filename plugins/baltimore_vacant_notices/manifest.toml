@@ -1,0 +1,11 @@
+api_version = 1
+id = "baltimore_vacant_notices"
+name = "Baltimore City — DMA Vacant Building Notices"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["24510"]
+allowed_hosts = ["services1.arcgis.com"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 500

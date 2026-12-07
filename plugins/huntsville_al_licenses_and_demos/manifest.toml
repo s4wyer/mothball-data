@@ -1,0 +1,11 @@
+api_version = 1
+id = "huntsville_al_licenses_and_demos"
+name = "City of Huntsville, AL — Inactive Liquor Licenses & Demolition Permits"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01089"]
+allowed_hosts = ["maps.huntsvilleal.gov"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 300

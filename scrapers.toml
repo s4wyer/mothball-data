@@ -1,0 +1,55 @@
+# Mothball General / Nationwide Providers Configuration
+#
+# Architecture split:
+#   - General nationwide providers (OSM Overpass, generic GeoRSS feeds) live here
+#     and run natively in Rust inside `mothballd`.
+#   - Location-specific municipal/county providers live as sandboxed Luau plugins
+#     in `mothball-data/plugins/<id>/{manifest.toml, provider.luau}`, bundled into
+#     `mothballd` by default and overrideable from `<MOTHBALL_DATA_DIR>/plugins/`.
+
+schema_version = 1
+updated_at = "2026-12-07T00:00:00Z"
+
+# ---------------------------------------------------------------------------
+# Global OpenStreetMap Overpass Provider (Native Rust, applies to all counties)
+# Automatic fallback mirrors are built into mothballd if the primary returns 5xx.
+# ---------------------------------------------------------------------------
+[[scrapers]]
+id = "osm_overpass_abandoned"
+name = "OpenStreetMap Abandoned & Disused Structures"
+kind = "overpass"
+enabled = true
+county_fips = ["*"]
+endpoint = "https://overpass.openstreetmap.fr/api/interpreter"
+rate_limit_ms = 2000
+query_template = """
+[out:json][timeout:30][bbox:{{south}},{{west}},{{north}},{{east}}];
+(
+  nw["abandoned"="yes"];
+  nw["abandoned:building"];
+  nw["disused:building"];
+  nw["building"="ruins"];
+  nw["ruins"="yes"];
+  nw["man_made"="tunnel"]["access"="no"];
+);
+out center tags 500;
+"""
+default_category = "industrial"
+default_signal_type = "osm_abandoned"
+default_weight = 25
+
+# ---------------------------------------------------------------------------
+# Generic Municipal RSS / Atom Blight & Demolition Template (Disabled until configured)
+# ---------------------------------------------------------------------------
+[[scrapers]]
+id = "municipal_demolition_rss_template"
+name = "Municipal Blight & Demolition Public Notices (RSS Template)"
+kind = "rss"
+enabled = false
+county_fips = ["*"]
+endpoint = "https://your-municipality.gov/feeds/demolition-notices.rss"
+default_category = "industrial"
+default_signal_type = "demolition_permit"
+default_weight = -100
+[scrapers.fields]
+kill_keywords = ["demolition", "razed", "wrecking permit", "tear down"]

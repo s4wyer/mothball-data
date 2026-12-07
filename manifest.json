@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "version": "2026-12",
+  "generated_at": "2026-12-07T19:04:17Z",
+  "scrapers_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/scrapers.toml",
+  "packs": [],
+  "plugins": [
+    {
+      "id": "alabama_adem_environmental",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/alabama_adem_environmental/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/alabama_adem_environmental/provider.luau",
+      "manifest_sha256": "17331559185f8e78f635983b3ff2514e20fd346402effc9997f37d99552b523a",
+      "source_sha256": "05b700e299ae2c90ca8b013441f9c5e4d7e563ba46acd4860eb35ec8040f4458"
+    },
+    {
+      "id": "baltimore_vacant_notices",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/baltimore_vacant_notices/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/baltimore_vacant_notices/provider.luau",
+      "manifest_sha256": "0573ab801c9d1c56cfa775ec228db46455c0c48bc47aef7bf43e677ba45bf028",
+      "source_sha256": "b08ea5aa28451ba9e7b4b9f9dcff4c1868b370dac9d65521ab151ac4bff8136f"
+    },
+    {
+      "id": "birmingham_al_land_bank",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/birmingham_al_land_bank/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/birmingham_al_land_bank/provider.luau",
+      "manifest_sha256": "2da821ba264f316050c15165a5b55dd44fdaa7751a82b3dc1185def63b3385ba",
+      "source_sha256": "be4fd18e5415da256cffc7c4b6d32404abb79dc4488ceb01b0ac1268ff1822ce"
+    },
+    {
+      "id": "chicago_vacant_buildings",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/chicago_vacant_buildings/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/chicago_vacant_buildings/provider.luau",
+      "manifest_sha256": "bc99c1dcfff64d3db6cc08a6d24fc6996b41748fca9cd725bd3a4c0226c30069",
+      "source_sha256": "b450b9ea9efc88890e2bc61c83140e3edd5e404342ea9d2df17ba72228f1ae0f"
+    },
+    {
+      "id": "detroit_demolition_pipeline",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_demolition_pipeline/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_demolition_pipeline/provider.luau",
+      "manifest_sha256": "210104aef58c8f33e13d0d1785a0386054fc8168da5cf27c5cd0509f56094f2c",
+      "source_sha256": "b77a18bd0a1120171d94eebc87056c149dd3fea254b36d71154851888cf0a207"
+    },
+    {
+      "id": "detroit_land_bank",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_land_bank/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_land_bank/provider.luau",
+      "manifest_sha256": "7d40a6ca5026a08699d2819e3889f1bc486ee8b2971a1917d259628901e40355",
+      "source_sha256": "78e8fcabef3e8eefab6fd38959d05f2f86dfee5fca76e2ef357140f8f4bac478"
+    },
+    {
+      "id": "detroit_vacant_registrations",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_vacant_registrations/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/detroit_vacant_registrations/provider.luau",
+      "manifest_sha256": "c99477195403278448c26e065df03284d45527a2e4027cf8074c4240f0aac267",
+      "source_sha256": "d22dd636a46fa64dd7034939f4734ca0c5e61c25d439172e8c4af0c08ed2b086"
+    },
+    {
+      "id": "dothan_al_tax_delinquent",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/dothan_al_tax_delinquent/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/dothan_al_tax_delinquent/provider.luau",
+      "manifest_sha256": "cdc8224003fc21cfac301652c68fee933d9e022cad7fa7ce0e46a372892c7889",
+      "source_sha256": "1a5311f6a92306632540be2443af3a6741bb2684621240ea024cca8acea48ddc"
+    },
+    {
+      "id": "huntsville_al_licenses_and_demos",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/huntsville_al_licenses_and_demos/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/huntsville_al_licenses_and_demos/provider.luau",
+      "manifest_sha256": "f4153ed563d3fee388d4e77827afc22176f174fa4b07fa11a140c7e4be6c9e5d",
+      "source_sha256": "e8900efc905cdcfd0e5d585a2d2ecd44f68861b8f3a1182e9f9f49506a42e6e7"
+    },
+    {
+      "id": "mobile_al_blight_and_tax",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/mobile_al_blight_and_tax/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/mobile_al_blight_and_tax/provider.luau",
+      "manifest_sha256": "cf9f3e11b4a6c5bb04cee213ea44f441e1d6c6c23ac8dacf736c694ca137e9f2",
+      "source_sha256": "1c78587900370b101d3623c1697ee786f1049806b2fdf7c67b5072e23d45daf3"
+    },
+    {
+      "id": "montgomery_al_code_and_permits",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/montgomery_al_code_and_permits/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/montgomery_al_code_and_permits/provider.luau",
+      "manifest_sha256": "15064dcc8742caba4509f62baa09ea1cdc9390ccf5d6918c3806b52fa0c1ab33",
+      "source_sha256": "c382ce4da2e2fd2fe2655dbb0fa5efdbc756e964aff1020c726a22b2b9d5720d"
+    },
+    {
+      "id": "philadelphia_vacant_indicators",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/philadelphia_vacant_indicators/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/philadelphia_vacant_indicators/provider.luau",
+      "manifest_sha256": "bf8f2c6e9e2aaabcb09b6c5a9a64cd87535b778b8398911a603531c47debd34e",
+      "source_sha256": "6327d7f3356a649ae92efa50cb1ca040f9e9bb7579c5b981d3b6e31f25046233"
+    },
+    {
+      "id": "sf_closed_business_licenses",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/sf_closed_business_licenses/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/sf_closed_business_licenses/provider.luau",
+      "manifest_sha256": "99e0c108fcad473cfc8d52d6a455b925dacbc4f70b32740d2a2c784bf064cd36",
+      "source_sha256": "a1af09090561158b57a59824b573c67300443b63092f03ec58bb53fab1decffc"
+    },
+    {
+      "id": "whiteside_il_tax_foreclosures",
+      "version": "1.0.0",
+      "manifest_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/whiteside_il_tax_foreclosures/manifest.toml",
+      "source_url": "https://raw.githubusercontent.com/s4wyer/mothball-data/main/plugins/whiteside_il_tax_foreclosures/provider.luau",
+      "manifest_sha256": "99988ebaa017fe3f160e729052e286e2faaaceb02837a3328490b6ebcf5f37ab",
+      "source_sha256": "482e44f7935532cc40ecc80b8d699e63dd61431b2fa961abd8c146111142ac55"
+    }
+  ]
+}

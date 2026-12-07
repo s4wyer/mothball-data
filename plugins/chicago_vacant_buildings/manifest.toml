@@ -1,0 +1,11 @@
+api_version = 1
+id = "chicago_vacant_buildings"
+name = "City of Chicago — 311 Vacant and Abandoned Buildings"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["17031"]
+allowed_hosts = ["data.cityofchicago.org"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 500

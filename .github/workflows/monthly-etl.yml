@@ -1,0 +1,116 @@
+name: Monthly Mothball Static Data ETL
+
+on:
+  schedule:
+    # Run on the 1st of every month at 02:00 UTC
+    - cron: "0 2 1 * *"
+  workflow_dispatch:
+    inputs:
+      states:
+        description: "Comma-separated state abbreviations to process (empty = all)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Optional release tag (defaults to YYYY-MM)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-packs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run ETL unit tests
+        run: pytest -q
+
+      - name: Execute Federal ETL Pipeline & County Slicer
+        env:
+          MOTHBALL_SEC_USER_AGENT: "MothballDataResearch mothball@sawyer.systems"
+          MOTHBALL_BASE_URL: "https://github.com/${{ github.repository }}/releases/download/${{ inputs.release_tag || '' }}"
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="$(date -u +%Y-%m)"
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          STATES_ARG=""
+          if [ -n "${{ inputs.states }}" ]; then
+            STATES_ARG="--states ${{ inputs.states }}"
+          fi
+          python -m etl.pipeline \
+            --fetch-live \
+            --shard-releases \
+            --work-dir ./work \
+            --out-dir ./dist \
+            --base-url "$BASE_URL" \
+            --version "$TAG" \
+            $STATES_ARG
+
+      - name: Publish Sharded County Pack Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Publish manifest.json on the primary release tag
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" dist/manifest.json --clobber
+          else
+            gh release create "${RELEASE_TAG}" dist/manifest.json \
+              --title "Mothball Static Packs ${RELEASE_TAG}" \
+              --notes "Automated monthly static federal dataset manifest for Mothball (${RELEASE_TAG}). County packs are sharded across ${RELEASE_TAG}-part1..part5."
+          fi
+
+          # Publish each populated shard (<= 855 assets each, safely under GitHub's 1,000-asset release limit)
+          for shard in part1 part2 part3 part4 part5; do
+            SHARD_DIR="dist/shards/${shard}"
+            if [ ! -d "$SHARD_DIR" ]; then
+              continue
+            fi
+            shopt -s nullglob
+            FILES=("$SHARD_DIR"/*.db.zst)
+            shopt -u nullglob
+            if [ "${#FILES[@]}" -eq 0 ]; then
+              continue
+            fi
+            SHARD_TAG="${RELEASE_TAG}-${shard}"
+            echo "Publishing ${#FILES[@]} county packs to release ${SHARD_TAG}..."
+            if ! gh release view "${SHARD_TAG}" >/dev/null 2>&1; then
+              gh release create "${SHARD_TAG}" \
+                --title "Mothball Static Packs ${RELEASE_TAG} (${shard})" \
+                --notes "Sharded county SQLite packs (${shard}) referenced by manifest ${RELEASE_TAG}."
+            fi
+            # Upload in batches of 50 to avoid command-line length or API burst limits
+            for ((i=0; i<${#FILES[@]}; i+=50)); do
+              gh release upload "${SHARD_TAG}" "${FILES[@]:i:50}" --clobber
+            done
+          done
+
+      - name: Update root manifest.json on main branch
+        run: |
+          cp dist/manifest.json manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(data): update manifest.json for ${RELEASE_TAG}"
+            git push
+          fi

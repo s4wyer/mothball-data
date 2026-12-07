@@ -1,0 +1,240 @@
+"""End-to-end verification tests for all 7 Tier 1 federal ETL sources, slicing, zstd, and manifest."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+
+from etl.pipeline import run_pipeline
+
+
+def _decompress_zst(src: Path, dst: Path) -> None:
+    try:
+        from compression import zstd as stdlib_zstd  # type: ignore[import-not-found]
+
+        with stdlib_zstd.open(src, "rb") as fin, dst.open("wb") as fout:
+            shutil.copyfileobj(fin, fout)
+        return
+    except ImportError:
+        pass
+
+    try:
+        import zstandard as zstd  # type: ignore
+
+        dctx = zstd.ZstdDecompressor()
+        with src.open("rb") as fin, dst.open("wb") as fout:
+            dctx.copy_stream(fin, fout)
+    except ImportError:
+        zstd_bin = shutil.which("zstd")
+        assert zstd_bin is not None
+        subprocess.run([zstd_bin, "-d", "-f", "-q", str(src), "-o", str(dst)], check=True)
+
+
+class TestMothballEtlPipeline(unittest.TestCase):
+    def test_all_seven_sources_slice_and_manifest(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mothball_etl_test_") as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            out = root / "dist"
+
+            # 1. FEMA USA Structures (should include industrial/commercial >= 450 sqft, skip residential & small)
+            (work / "fema").mkdir(parents=True)
+            (work / "fema" / "sample.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-79.9612, 40.4281]},
+                                "properties": {
+                                    "BUILD_ID": "PA-1001",
+                                    "FIPS": "42003",
+                                    "OCC_CLS": "Industrial",
+                                    "PRIM_OCC": "Factory",
+                                    "SQFEET": 85000,
+                                    "PROP_ADDR": "2400 E Carson St",
+                                    "NAME": "South Side Rolling Mill",
+                                },
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-79.95, 40.43]},
+                                "properties": {
+                                    "BUILD_ID": "PA-RES-SKIP",
+                                    "FIPS": "42003",
+                                    "OCC_CLS": "Residential",
+                                    "PRIM_OCC": "Single Family",
+                                    "SQFEET": 2400,
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 2. EIA Form 860 (Retired power plant vs operating plant; tests standalone county-name FIPS lookup too)
+            (work / "eia_860").mkdir(parents=True)
+            (work / "eia_860" / "plants.csv").write_text(
+                "Plant Code,Plant Name,Street Address,State,County,County FIPS,Latitude,Longitude,Generator ID,Status,Retirement Year,Energy Source 1,Nameplate Capacity (MW)\n"
+                "5501,Brunot Island Retired Unit,1000 River Rd,PA,Allegheny,,40.4648,-80.0432,G1,RE,2015,BIT,153.1\n"
+                "5502,Active Solar Farm,200 Sun Ln,PA,Allegheny,42003,40.47,-80.02,G2,OP,,SUN,50.0\n",
+                encoding="utf-8",
+            )
+
+            # 3. CMS Provider of Services (Terminated hospital vs active)
+            (work / "cms_pos").mkdir(parents=True)
+            (work / "cms_pos" / "pos.csv").write_text(
+                "PRVDR_NUM,FAC_NAME,ST_ADR,CITY_NAME,STATE_CD,FIPS_CNTY_CD,LATITUDE,LONGITUDE,PGM_TRMNTN_CD,TRMNTN_EXPRTN_DT,PRVDR_CTGRY_CD\n"
+                "390099,Monongahela Valley Annex,500 Hospital Dr,Pittsburgh,PA,003,40.4312,-79.9421,01,20190815,01\n"
+                "390100,Active General Hospital,501 Hospital Dr,Pittsburgh,PA,003,40.4320,-79.9430,00,,01\n",
+                encoding="utf-8",
+            )
+
+            # 4. USACE FUDS
+            (work / "usace_fuds").mkdir(parents=True)
+            (work / "usace_fuds" / "fuds.csv").write_text(
+                "FUDS_PROP_NUM,PROPERTY_NAME,CITY,STATE,COUNTY_FIPS,LATITUDE,LONGITUDE,ELIGIBILITY,LAST_UPDATED\n"
+                "C03PA0042,Neville Island Ordnance Annex,Pittsburgh,PA,42003,40.5061,-80.1291,Eligible,2023-05-01\n",
+                encoding="utf-8",
+            )
+
+            # 5. EPA Brownfields & Superfund
+            (work / "epa_brownfields").mkdir(parents=True)
+            (work / "epa_brownfields" / "epa.csv").write_text(
+                "REGISTRY_ID,PGM_SYS_ACRNM,PRIMARY_NAME,LOCATION_ADDRESS,STATE_CODE,COUNTY_FIPS,LATITUDE83,LONGITUDE83,UPDATE_DATE\n"
+                "110000334455,SEMS,Allegheny River Slag Works,200 Riverfront Way,PA,42003,40.4811,-79.9602,2024-02-10\n",
+                encoding="utf-8",
+            )
+
+            # 6. SEC EDGAR Form ABS-EE (<= 5% physical occupancy included, 82% excluded)
+            (work / "sec_abs_ee").mkdir(parents=True)
+            (work / "sec_abs_ee" / "cmbs_ex102.xml").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<assetData xmlns="http://www.sec.gov/edgar/document/absee/cmbs/assetdata">
+  <assets>
+    <assetNumber>CMBS-8810</assetNumber>
+    <reportingPeriodEndDate>2026-10-31</reportingPeriodEndDate>
+    <property>
+      <propertyName>Gateway West Office Tower</propertyName>
+      <propertyAddress>625 Liberty Ave</propertyAddress>
+      <propertyCity>Pittsburgh</propertyCity>
+      <propertyState>PA</propertyState>
+      <countyFips>42003</countyFips>
+      <latitude>40.4418</latitude>
+      <longitude>-80.0011</longitude>
+      <propertyTypeCode>OF</propertyTypeCode>
+      <netRentableSquareFeetNumber>210000</netRentableSquareFeetNumber>
+      <mostRecentPhysicalOccupancyPercentage>0.03</mostRecentPhysicalOccupancyPercentage>
+    </property>
+  </assets>
+  <assets>
+    <assetNumber>CMBS-8811</assetNumber>
+    <reportingPeriodEndDate>2026-10-31</reportingPeriodEndDate>
+    <property>
+      <propertyName>Occupied Retail Plaza</propertyName>
+      <propertyAddress>4000 Forbes Ave</propertyAddress>
+      <propertyCity>Pittsburgh</propertyCity>
+      <propertyState>PA</propertyState>
+      <countyFips>42003</countyFips>
+      <latitude>40.4455</latitude>
+      <longitude>-79.9541</longitude>
+      <propertyTypeCode>RT</propertyTypeCode>
+      <mostRecentPhysicalOccupancyPercentage>0.82</mostRecentPhysicalOccupancyPercentage>
+    </property>
+  </assets>
+</assetData>
+""",
+                encoding="utf-8",
+            )
+
+            # 7. NCES CCD (Closed school in Detroit / Wayne County MI 26163)
+            (work / "nces_ccd").mkdir(parents=True)
+            (work / "nces_ccd" / "schools.csv").write_text(
+                "NCESSCH,SCH_NAME,LSTREET1,LCITY,LSTATE,CONUM,LATCOD,LONCOD,SY_STATUS,SURVYEAR\n"
+                "261200004812,Cass Technical Annex,2421 Second Ave,Detroit,MI,26163,42.3401,-83.0612,2,2022\n"
+                "261200004813,Active Elementary,100 Main St,Detroit,MI,26163,42.3500,-83.0500,1,2024\n",
+                encoding="utf-8",
+            )
+
+            # 8. STB / FRA Abandoned Rail Corridor (Lake County / Gary IN 18089)
+            (work / "stb_rail").mkdir(parents=True)
+            (work / "stb_rail" / "abandoned_rail.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {
+                                    "type": "LineString",
+                                    "coordinates": [[-87.35, 41.60], [-87.33, 41.61]],
+                                },
+                                "properties": {
+                                    "FRAARCID": 99123,
+                                    "STCNTYFIPS": "18089",
+                                    "STATEAB": "IN",
+                                    "RROWNER1": "EJ&E",
+                                    "SUBDIV": "Gary Industrial Spur",
+                                    "NET": "A",
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            packs, manifest = run_pipeline(
+                work_dir=work,
+                out_dir=out,
+                base_url="https://example.invalid/releases/2026-12",
+                version="2026-12",
+                scrapers_url="https://example.invalid/scrapers.toml",
+                shard_releases=True,
+            )
+
+            # Should produce 3 county packs: IN_089.db.zst, MI_163.db.zst, and PA_003.db.zst
+            self.assertEqual(len(packs), 3)
+            filenames = [p.filename for p in packs]
+            self.assertEqual(filenames, ["IN_089.db.zst", "MI_163.db.zst", "PA_003.db.zst"])
+
+            # Verify manifest.json contents, sharded release URLs, and SHA-256 integrity
+            manifest_disk = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest_disk["version"], "2026-12")
+            self.assertEqual(len(manifest_disk["packs"]), 3)
+
+            pa_entry = manifest_disk["packs"][2]
+            self.assertEqual(pa_entry["county_fips"], "42003")
+            self.assertEqual(pa_entry["filename"], "PA_003.db.zst")
+            self.assertTrue(pa_entry["url"].endswith("/2026-12-part4/PA_003.db.zst"))
+            self.assertEqual(pa_entry["structure_count"], 6)  # FEMA + EIA + CMS + FUDS + EPA + SEC
+            self.assertEqual(pa_entry["signal_count"], 5)     # EIA + CMS + FUDS + EPA + SEC
+            self.assertTrue((out / "shards" / "part4" / "PA_003.db.zst").is_file())
+
+            pa_zst = out / "packs" / "PA_003.db.zst"
+            actual_sha = hashlib.sha256(pa_zst.read_bytes()).hexdigest()
+            self.assertEqual(actual_sha, pa_entry["sha256"])
+
+            # Decompress PA_003.db.zst and verify SQLite rows
+            pa_db = root / "PA_003.db"
+            _decompress_zst(pa_zst, pa_db)
+            conn = sqlite3.connect(pa_db)
+            try:
+                st_count = conn.execute("SELECT COUNT(*) FROM structures").fetchone()[0]
+                sig_count = conn.execute("SELECT COUNT(*) FROM signals").fetchone()[0]
+                self.assertEqual(st_count, 6)
+                self.assertEqual(sig_count, 5)
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

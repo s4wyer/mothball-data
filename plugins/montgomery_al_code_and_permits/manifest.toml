@@ -1,0 +1,11 @@
+api_version = 1
+id = "montgomery_al_code_and_permits"
+name = "City of Montgomery, AL — Code Violations, City-Owned & Demolition Permits"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01101"]
+allowed_hosts = ["gis.montgomeryal.gov"]
+max_memory_kb = 4096
+timeout_secs = 45
+default_limit = 300
