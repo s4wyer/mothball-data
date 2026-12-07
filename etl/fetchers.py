@@ -13,19 +13,29 @@ Populates `work_dir/<source>/` from official federal REST/GIS/bulk endpoints:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
+import gzip
 import io
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Iterable, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+try:
+    import requests
+    from requests.adapters import HTTPAdapter
+except ImportError:  # pragma: no cover - stdlib fallback for minimal environments
+    requests = None  # type: ignore[assignment]
+    HTTPAdapter = None  # type: ignore[assignment]
 
 from etl.counties import ABBR_TO_STATE_FIPS
 from etl.sources.epa_brownfields import EPA_BROWNFIELDS_ARCGIS_URL
@@ -40,14 +50,44 @@ DEFAULT_USER_AGENT = os.environ.get(
     "MothballDataResearch mothball@sawyer.systems",
 )
 
+_THREAD_LOCAL = threading.local()
+
+
+def _get_requests_session() -> Optional["requests.Session"]:
+    if requests is None:
+        return None
+    sess = getattr(_THREAD_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        if HTTPAdapter is not None:
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+        _THREAD_LOCAL.session = sess
+    return sess
+
 
 def _http_get_bytes(url: str, timeout: int = 60, user_agent: str = DEFAULT_USER_AGENT, retries: int = 3) -> bytes:
     last_err: Optional[Exception] = None
+    sess = _get_requests_session()
+    headers = {"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"}
     for attempt in range(retries):
-        req = urllib.request.Request(url, headers={"User-Agent": user_agent})
         try:
+            if sess is not None:
+                resp = sess.get(url, headers=headers, timeout=timeout)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
+                    retry_after = resp.headers.get("Retry-After")
+                    delay = float(retry_after) if retry_after and retry_after.isdigit() else 1.5 * (attempt + 1)
+                    time.sleep(min(delay, 15.0))
+                    continue
+                resp.raise_for_status()
+                return resp.content
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
+                raw = resp.read()
+                if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                    return gzip.decompress(raw)
+                return raw
         except urllib.error.HTTPError as e:
             last_err = e
             if e.code in (429, 500, 502, 503, 504) and attempt + 1 < retries:
@@ -115,8 +155,10 @@ def _fetch_arcgis_paginated_point_attrs(
     out_fields: str,
     page_size: int = 2000,
     max_records: Optional[int] = None,
+    lat_field: str = "LATITUDE",
+    lon_field: str = "LONGITUDE",
 ) -> dict:
-    """Paginate an ArcGIS FeatureServer query with returnGeometry=false for fast, timeout-free fetches."""
+    """Paginate an ArcGIS FeatureServer/MapServer query with returnGeometry=false for fast fetches."""
     limit = _effective_limit(max_records)
     all_features: list[dict] = []
     offset = 0
@@ -138,8 +180,8 @@ def _fetch_arcgis_paginated_point_attrs(
             break
         for item in raw_feats:
             attrs = item.get("attributes") or {}
-            lat = attrs.get("LATITUDE")
-            lon = attrs.get("LONGITUDE")
+            lat = attrs.get(lat_field)
+            lon = attrs.get(lon_field)
             geom = (
                 {"type": "Point", "coordinates": [lon, lat]}
                 if lat is not None and lon is not None
@@ -149,22 +191,22 @@ def _fetch_arcgis_paginated_point_attrs(
         if len(raw_feats) < remaining and not data.get("exceededTransferLimit"):
             break
         offset += len(raw_feats)
-        time.sleep(0.1)
+        time.sleep(0.05)
     return {"type": "FeatureCollection", "features": all_features}
 
 
 def fetch_fema_structures(
     work_dir: Path, states: Optional[list[str]] = None, max_records: Optional[int] = None
 ) -> Optional[Path]:
-    """Fetch large industrial structural anchors (>= 100k sqft) across target states (all states by default)."""
+    """Fetch large industrial structural anchors (>= 100k sqft) across target states concurrently."""
     limit = _effective_limit(max_records)
     target_states = states or sorted(ABBR_TO_STATE_FIPS.keys())
-    features: list[dict] = []
     per_state = max(100, limit // max(1, len(target_states))) if limit is not None else None
-    for st in target_states:
+
+    def _fetch_one_state(st: str) -> tuple[str, list[dict]]:
         st_fips = ABBR_TO_STATE_FIPS.get(st.upper())
         if not st_fips:
-            continue
+            return st, []
         where = f"FIPS LIKE '{st_fips}%' AND SQFEET >= 100000 AND OCC_CLS = 'Industrial'"
         try:
             fc = _fetch_arcgis_paginated_point_attrs(
@@ -174,9 +216,20 @@ def fetch_fema_structures(
                 page_size=2000,
                 max_records=per_state,
             )
-            features.extend(fc.get("features", []))
+            return st, fc.get("features", [])
         except Exception as e:
             logger.warning("FEMA fetch failed for state %s: %s", st, e)
+            return st, []
+
+    by_state: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(target_states)))) as pool:
+        for st, feats in pool.map(_fetch_one_state, target_states):
+            by_state[st] = feats
+
+    features: list[dict] = []
+    for st in target_states:
+        features.extend(by_state.get(st, []))
+
     out = work_dir / "fema" / "live_fema_structures.geojson"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"type": "FeatureCollection", "features": features}), encoding="utf-8")
@@ -215,12 +268,14 @@ def fetch_epa_brownfields(
         where = f"{base_where} AND STATE_CODE IN ({quoted})"
     else:
         where = base_where
-    fc = _fetch_arcgis_paginated_geojson(
+    fc = _fetch_arcgis_paginated_point_attrs(
         EPA_BROWNFIELDS_ARCGIS_URL,
         where=where,
         out_fields="REGISTRY_ID,PRIMARY_NAME,LOCATION_ADDRESS,STATE_CODE,FIPS_CODE,PGM_SYS_ACRNM,LATITUDE83,LONGITUDE83",
-        page_size=1000,
+        page_size=2000,
         max_records=max_records,
+        lat_field="LATITUDE83",
+        lon_field="LONGITUDE83",
     )
     out = work_dir / "epa_brownfields" / "live_epa_brownfields.geojson"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -257,26 +312,36 @@ def fetch_nces_ccd(
 ) -> Optional[Path]:
     limit = _effective_limit(max_records)
     target_states = states or sorted(ABBR_TO_STATE_FIPS.keys())
-    results: list[dict] = []
-    for st in target_states:
+
+    def _fetch_one_state(st: str) -> tuple[str, list[dict]]:
         st_fips = ABBR_TO_STATE_FIPS.get(st.upper())
         if not st_fips:
-            continue
+            return st, []
         fips_int = int(st_fips)
         url = f"https://educationdata.urban.org/api/v1/schools/ccd/directory/2022/?fips={fips_int}&school_status=2"
+        state_rows: list[dict] = []
         try:
-            while url and (limit is None or len(results) < limit):
+            while url and (limit is None or len(state_rows) < limit):
                 page = _http_get_json(url, timeout=30)
                 rows = page.get("results") or []
-                results.extend(rows)
+                state_rows.extend(rows)
                 url = page.get("next")
-                time.sleep(0.15)
+                time.sleep(0.05)
         except Exception as e:
             logger.warning("NCES CCD fetch failed for state %s: %s", st, e)
-        if limit is not None and len(results) >= limit:
-            break
+        return st, state_rows
+
+    by_state: dict[str, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(target_states)))) as pool:
+        for st, rows in pool.map(_fetch_one_state, target_states):
+            by_state[st] = rows
+
+    results: list[dict] = []
+    for st in target_states:
+        results.extend(by_state.get(st, []))
     if limit is not None:
         results = results[:limit]
+
     out = work_dir / "nces_ccd" / "live_nces_ccd.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"results": results}), encoding="utf-8")
@@ -478,14 +543,19 @@ def fetch_all_live_sources(
         ("sec_abs_ee", lambda: fetch_sec_abs_ee(work_dir, max_filings=25)),
     ]
 
-    for name, fn in jobs:
-        if name not in selected:
-            continue
-        try:
-            fn()
-            results[name] = "ok"
-        except Exception as e:
-            logger.error("Live fetch failed for %s: %s", name, e)
-            results[name] = f"error: {e}"
+    active_jobs = [(name, fn) for name, fn in jobs if name in selected]
+    if not active_jobs:
+        return results
+
+    with ThreadPoolExecutor(max_workers=len(active_jobs)) as pool:
+        future_map = {pool.submit(fn): name for name, fn in active_jobs}
+        for fut in as_completed(future_map):
+            name = future_map[fut]
+            try:
+                fut.result()
+                results[name] = "ok"
+            except Exception as e:
+                logger.error("Live fetch failed for %s: %s", name, e)
+                results[name] = f"error: {e}"
 
     return results
