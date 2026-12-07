@@ -17,11 +17,19 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
 
 jobs:
   build-packs:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 120
+    outputs:
+      release_tag: ${{ steps.etl.outputs.release_tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,71 +49,105 @@ jobs:
       - name: Run ETL unit tests
         run: python -m pytest -q
 
+      - name: Setup GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Execute Federal ETL Pipeline & County Slicer
+        id: etl
         env:
           MOTHBALL_SEC_USER_AGENT: "MothballDataResearch mothball@sawyer.systems"
-          MOTHBALL_BASE_URL: "https://github.com/${{ github.repository }}/releases/download/${{ inputs.release_tag || '' }}"
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
+          set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then
             TAG="$(date -u +%Y-%m)"
           fi
-          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          PAGES_URL="${PAGES_BASE_URL%/}"
+          PACKS_BASE_URL="${PAGES_URL}/packs"
+
           STATES_ARG=""
           if [ -n "${{ inputs.states }}" ]; then
             STATES_ARG="--states ${{ inputs.states }}"
           fi
+
           python -m etl.pipeline \
             --fetch-live \
-            --shard-releases \
             --work-dir ./work \
             --out-dir ./dist \
-            --base-url "$BASE_URL" \
+            --base-url "$PACKS_BASE_URL" \
             --version "$TAG" \
             $STATES_ARG
 
-      - name: Publish Sharded County Pack Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Disable Jekyll so GitHub Pages serves .db.zst packs and manifest.json verbatim
+          touch ./dist/.nojekyll
+          du -sh ./dist ./dist/packs
+
+      - name: Upload GitHub Pages artifact (all county packs in one tarball)
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+
+      - name: Upload manifest.json artifact for post-deploy commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: manifest-json
+          path: dist/manifest.json
+          retention-days: 1
+
+  deploy-pages:
+    needs: build-packs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy county packs to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Verify published manifest.json on GitHub Pages
         run: |
           set -euo pipefail
-          # Publish manifest.json on the primary release tag
+          URL="${{ steps.deployment.outputs.page_url }}manifest.json"
+          echo "Checking ${URL}"
+          curl -fsSL --retry 5 --retry-delay 3 -o /dev/null "$URL"
+
+  publish-manifest:
+    needs: [build-packs, deploy-pages]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built manifest.json
+        uses: actions/download-artifact@v4
+        with:
+          name: manifest-json
+          path: ./dist
+
+      - name: Publish manifest release tag (single asset)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.build-packs.outputs.release_tag }}
+        run: |
+          set -euo pipefail
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" dist/manifest.json --clobber
           else
             gh release create "${RELEASE_TAG}" dist/manifest.json \
               --title "Mothball Static Packs ${RELEASE_TAG}" \
-              --notes "Automated monthly static federal dataset manifest for Mothball (${RELEASE_TAG}). County packs are sharded across ${RELEASE_TAG}-part1..part5."
+              --notes "Automated monthly static federal dataset manifest for Mothball (${RELEASE_TAG}). County packs are hosted on GitHub Pages."
           fi
 
-          # Publish each populated shard (<= 855 assets each, safely under GitHub's 1,000-asset release limit)
-          for shard in part1 part2 part3 part4 part5; do
-            SHARD_DIR="dist/shards/${shard}"
-            if [ ! -d "$SHARD_DIR" ]; then
-              continue
-            fi
-            shopt -s nullglob
-            FILES=("$SHARD_DIR"/*.db.zst)
-            shopt -u nullglob
-            if [ "${#FILES[@]}" -eq 0 ]; then
-              continue
-            fi
-            SHARD_TAG="${RELEASE_TAG}-${shard}"
-            echo "Publishing ${#FILES[@]} county packs to release ${SHARD_TAG}..."
-            if ! gh release view "${SHARD_TAG}" >/dev/null 2>&1; then
-              gh release create "${SHARD_TAG}" \
-                --title "Mothball Static Packs ${RELEASE_TAG} (${shard})" \
-                --notes "Sharded county SQLite packs (${shard}) referenced by manifest ${RELEASE_TAG}."
-            fi
-            # Upload in batches of 50 to avoid command-line length or API burst limits
-            for ((i=0; i<${#FILES[@]}; i+=50)); do
-              gh release upload "${SHARD_TAG}" "${FILES[@]:i:50}" --clobber
-            done
-          done
-
       - name: Update root manifest.json on main branch
+        env:
+          RELEASE_TAG: ${{ needs.build-packs.outputs.release_tag }}
         run: |
+          set -euo pipefail
           cp dist/manifest.json manifest.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

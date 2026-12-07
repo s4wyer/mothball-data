@@ -109,6 +109,50 @@ def _fetch_arcgis_paginated_geojson(
     return {"type": "FeatureCollection", "features": all_features}
 
 
+def _fetch_arcgis_paginated_point_attrs(
+    endpoint: str,
+    where: str,
+    out_fields: str,
+    page_size: int = 2000,
+    max_records: Optional[int] = None,
+) -> dict:
+    """Paginate an ArcGIS FeatureServer query with returnGeometry=false for fast, timeout-free fetches."""
+    limit = _effective_limit(max_records)
+    all_features: list[dict] = []
+    offset = 0
+    while limit is None or len(all_features) < limit:
+        remaining = page_size if limit is None else min(page_size, limit - len(all_features))
+        qs = urllib.parse.urlencode(
+            {
+                "where": where,
+                "outFields": out_fields,
+                "returnGeometry": "false",
+                "f": "json",
+                "resultOffset": str(offset),
+                "resultRecordCount": str(remaining),
+            }
+        )
+        data = _http_get_json(f"{endpoint}?{qs}")
+        raw_feats = data.get("features") or []
+        if not raw_feats:
+            break
+        for item in raw_feats:
+            attrs = item.get("attributes") or {}
+            lat = attrs.get("LATITUDE")
+            lon = attrs.get("LONGITUDE")
+            geom = (
+                {"type": "Point", "coordinates": [lon, lat]}
+                if lat is not None and lon is not None
+                else None
+            )
+            all_features.append({"type": "Feature", "geometry": geom, "properties": attrs})
+        if len(raw_feats) < remaining and not data.get("exceededTransferLimit"):
+            break
+        offset += len(raw_feats)
+        time.sleep(0.1)
+    return {"type": "FeatureCollection", "features": all_features}
+
+
 def fetch_fema_structures(
     work_dir: Path, states: Optional[list[str]] = None, max_records: Optional[int] = None
 ) -> Optional[Path]:
@@ -123,11 +167,11 @@ def fetch_fema_structures(
             continue
         where = f"FIPS LIKE '{st_fips}%' AND SQFEET >= 100000 AND OCC_CLS = 'Industrial'"
         try:
-            fc = _fetch_arcgis_paginated_geojson(
+            fc = _fetch_arcgis_paginated_point_attrs(
                 FEMA_ARCGIS_ENDPOINT,
                 where=where,
                 out_fields="BUILD_ID,OCC_CLS,PRIM_OCC,SQFEET,PROP_ADDR,PROP_ST,FIPS,LATITUDE,LONGITUDE",
-                page_size=1000,
+                page_size=2000,
                 max_records=per_state,
             )
             features.extend(fc.get("features", []))
