@@ -64,6 +64,18 @@ def _qid_from_uri(uri: str) -> str:
 
 def _classify_venue(label: str, instance_label: str) -> str:
     hay = f"{label} {instance_label}".lower()
+    if any(
+        t in hay
+        for t in (
+            "ghost town",
+            "abandoned village",
+            "abandoned settlement",
+            "mining town",
+            "former settlement",
+            "ruins",
+        )
+    ):
+        return "ghost_town"
     if any(t in hay for t in ("hospital", "sanatorium", "asylum", "medical", "clinic")):
         return "medical"
     if any(t in hay for t in ("fort", "base", "airfield", "arsenal", "bunker", "military", "armory")):
@@ -82,6 +94,10 @@ def _classify_venue(label: str, instance_label: str) -> str:
             "department store",
             "store",
             "resort",
+            "amusement park",
+            "theme park",
+            "ski area",
+            "ski resort",
             "park",
         )
     ):
@@ -151,8 +167,11 @@ def ingest_wikidata_closed(path: Path) -> NormalizedBatch:
             or _binding_val(row, "closed_date")
             or _binding_val(row, "dissolved")
         )
-        # Require either an explicit closure/dissolution date OR a non-demolished conservation state
-        if not closed_date and not state_label:
+        instance_label = _binding_val(row, "instanceLabel") or _binding_val(row, "type")
+        inst_l = instance_label.lower()
+        is_ghost_type = "ghost town" in inst_l or "abandoned" in inst_l
+        # Require an explicit closure/dissolution date, a non-demolished conservation state, or a ghost-town class
+        if not closed_date and not state_label and not is_ghost_type:
             continue
 
         lat = _parse_float(_binding_val(row, "lat") or _binding_val(row, "latitude"))
@@ -174,7 +193,6 @@ def ingest_wikidata_closed(path: Path) -> NormalizedBatch:
 
         qid = _qid_from_uri(_binding_val(row, "item") or _binding_val(row, "qid")) or f"row_{idx}"
         label = _binding_val(row, "itemLabel") or _binding_val(row, "name") or f"Wikidata Venue {qid}"
-        instance_label = _binding_val(row, "instanceLabel") or _binding_val(row, "type")
         address = _binding_val(row, "address")
         observed = closed_date[:10] if len(closed_date) >= 10 else today
 

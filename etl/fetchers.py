@@ -41,8 +41,12 @@ from etl.counties import ABBR_TO_STATE_FIPS, ABBR_TO_STATE_NAME, ABBR_TO_STATE_S
 from etl.sources.cinema_treasures import parse_cinema_treasures_html
 from etl.sources.epa_brownfields import EPA_BROWNFIELDS_ARCGIS_URL
 from etl.sources.fema_structures import FEMA_ARCGIS_ENDPOINT
+from etl.sources.gnis_historical import GNIS_HISTORICAL_ZIP_URL
+from etl.sources.hifld_prisons import HIFLD_PRISONS_ENDPOINT
+from etl.sources.msha_mines import MSHA_MINES_ZIP_URL
 from etl.sources.stb_rail import BTS_ABANDONED_RAIL_ENDPOINT
 from etl.sources.usace_fuds import USACE_FUDS_ARCGIS_URL
+from etl.sources.usace_nid import USACE_NID_CSV_URL
 from etl.sources.wikidata_closed import WIKIDATA_SPARQL_ENDPOINT
 
 logger = logging.getLogger("mothball.etl.fetchers")
@@ -584,14 +588,22 @@ def fetch_cinema_treasures(
     return out
 
 
+def _run_wikidata_sparql(sparql: str) -> list[dict]:
+    qs = urllib.parse.urlencode({"query": sparql, "format": "json"})
+    url = f"{WIKIDATA_SPARQL_ENDPOINT}?{qs}"
+    raw = _http_get_bytes(url, timeout=60)
+    data = json.loads(raw.decode("utf-8", "replace"))
+    return (data.get("results") or {}).get("bindings") or []
+
+
 def fetch_wikidata_closed(
     work_dir: Path,
     states: Optional[list[str]] = None,
     max_records: Optional[int] = None,
 ) -> Optional[Path]:
-    """Fetch US venues with Wikidata P3999 official closure dates (excluding demolished/destroyed)."""
+    """Fetch US venues with P3999 closure dates plus ghost towns & closed institutions/attractions."""
     limit = _effective_limit(max_records) or 5000
-    sparql = f"""
+    sparql_venues = f"""
 SELECT DISTINCT ?item ?itemLabel ?coord ?closed ?state ?stateLabel ?instanceLabel WHERE {{
   ?item wdt:P17 wd:Q30 ;
         wdt:P625 ?coord ;
@@ -603,15 +615,119 @@ SELECT DISTINCT ?item ?itemLabel ?coord ?closed ?state ?stateLabel ?instanceLabe
 }}
 LIMIT {limit}
 """
-    qs = urllib.parse.urlencode({"query": sparql, "format": "json"})
-    url = f"{WIKIDATA_SPARQL_ENDPOINT}?{qs}"
-    raw = _http_get_bytes(url, timeout=60)
-    data = json.loads(raw.decode("utf-8", "replace"))
+    sparql_ghosts = f"""
+SELECT DISTINCT ?item ?itemLabel ?coord ?closed ?state ?stateLabel ?instanceLabel WHERE {{
+  {{
+    ?item wdt:P17 wd:Q30 ;
+          wdt:P625 ?coord ;
+          wdt:P31/wdt:P279* wd:Q74047 .
+    OPTIONAL {{ ?item wdt:P576 ?closed . }}
+  }} UNION {{
+    ?item wdt:P17 wd:Q30 ;
+          wdt:P625 ?coord ;
+          wdt:P3999 ?closed .
+    ?item wdt:P31/wdt:P279* ?cls .
+    VALUES ?cls {{ wd:Q130003 wd:Q194195 wd:Q40357 wd:Q1774898 }}
+  }}
+  OPTIONAL {{ ?item wdt:P5816 ?state . }}
+  OPTIONAL {{ ?item wdt:P31 ?instance . }}
+  FILTER(!BOUND(?state) || (?state != wd:Q56556915 && ?state != wd:Q19860854))
+  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+}}
+LIMIT {limit}
+"""
+    bindings = _run_wikidata_sparql(sparql_venues)
+    try:
+        bindings.extend(_run_wikidata_sparql(sparql_ghosts))
+    except Exception as e:
+        logger.warning("Wikidata ghost town / closed institution SPARQL query failed: %s", e)
+
+    # Deduplicate multi-P31 rows per item URI, preferring 'ghost town' instanceLabel when present.
+    deduped: dict[str, dict] = {}
+    for row in bindings:
+        uri = (row.get("item") or {}).get("value") or ""
+        if not uri:
+            continue
+        inst_l = ((row.get("instanceLabel") or {}).get("value") or "").lower()
+        prev = deduped.get(uri)
+        if prev is None:
+            deduped[uri] = row
+        else:
+            prev_inst_l = ((prev.get("instanceLabel") or {}).get("value") or "").lower()
+            if "ghost town" in inst_l and "ghost town" not in prev_inst_l:
+                deduped[uri] = row
+
+    merged = list(deduped.values())
     out = work_dir / "wikidata_closed" / "live_wikidata_closed.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(data), encoding="utf-8")
-    bindings = (data.get("results") or {}).get("bindings") or []
-    logger.info("Fetched %d Wikidata closed US venues -> %s", len(bindings), out)
+    out.write_text(json.dumps({"results": {"bindings": merged}}), encoding="utf-8")
+    logger.info("Fetched %d deduplicated Wikidata closed US venues & ghost towns -> %s", len(merged), out)
+    return out
+
+
+def fetch_gnis_historical(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Download USGS GNIS HistoricalFeatures_National_Text.zip."""
+    raw = _http_get_bytes(GNIS_HISTORICAL_ZIP_URL, timeout=90)
+    out = work_dir / "gnis_historical" / "HistoricalFeatures_National_Text.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(raw)
+    logger.info("Fetched USGS GNIS Historical Features (%d bytes) -> %s", len(raw), out)
+    return out
+
+
+def fetch_msha_mines(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Download DOL/MSHA Mines.zip bulk dataset."""
+    raw = _http_get_bytes(MSHA_MINES_ZIP_URL, timeout=90)
+    out = work_dir / "msha_mines" / "Mines.zip"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(raw)
+    logger.info("Fetched MSHA Mines.zip (%d bytes) -> %s", len(raw), out)
+    return out
+
+
+def fetch_hifld_prisons(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Fetch closed correctional facilities (`STATUS='CLOSED'`) from HIFLD/FEMA RAPT."""
+    where = "STATUS = 'CLOSED'"
+    if states:
+        quoted = ",".join(f"'{s.upper()}'" for s in states)
+        where = f"{where} AND STATE IN ({quoted})"
+    fc = _fetch_arcgis_paginated_geojson(
+        HIFLD_PRISONS_ENDPOINT,
+        where=where,
+        out_fields="FACILITYID,NAME,ADDRESS,CITY,STATE,COUNTYFIPS,COUNTY,TYPE,STATUS,SECURELVL,CAPACITY,SOURCEDATE",
+        page_size=1000,
+        max_records=max_records,
+    )
+    out = work_dir / "hifld_prisons" / "live_hifld_closed_prisons.geojson"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(fc), encoding="utf-8")
+    logger.info("Fetched %d HIFLD closed correctional facilities -> %s", len(fc["features"]), out)
+    return out
+
+
+def fetch_usace_nid(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Download USACE National Inventory of Dams CSV."""
+    raw = _http_get_bytes(USACE_NID_CSV_URL, timeout=120)
+    out = work_dir / "usace_nid" / "nid_nation.csv"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(raw)
+    logger.info("Fetched USACE NID CSV (%d bytes) -> %s", len(raw), out)
     return out
 
 
@@ -706,6 +822,10 @@ def fetch_all_live_sources(
             "sec_abs_ee",
             "cinema_treasures",
             "wikidata_closed",
+            "gnis_historical",
+            "msha_mines",
+            "hifld_prisons",
+            "usace_nid",
         }
     )
     results: dict[str, str] = {}
@@ -721,6 +841,10 @@ def fetch_all_live_sources(
         ("sec_abs_ee", lambda: fetch_sec_abs_ee(work_dir, max_filings=25)),
         ("cinema_treasures", lambda: fetch_cinema_treasures(work_dir, states=states, max_records=max_per_source)),
         ("wikidata_closed", lambda: fetch_wikidata_closed(work_dir, states=states, max_records=max_per_source)),
+        ("gnis_historical", lambda: fetch_gnis_historical(work_dir, states=states, max_records=max_per_source)),
+        ("msha_mines", lambda: fetch_msha_mines(work_dir, states=states, max_records=max_per_source)),
+        ("hifld_prisons", lambda: fetch_hifld_prisons(work_dir, states=states, max_records=max_per_source)),
+        ("usace_nid", lambda: fetch_usace_nid(work_dir, states=states, max_records=max_per_source)),
         ("overture_fsq_closed", lambda: fetch_overture_places_closed(work_dir, states=states, max_records=max_per_source)),
     ]
 

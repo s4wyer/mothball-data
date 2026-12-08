@@ -41,6 +41,20 @@ ABBR_TO_STATE_SLUG: dict[str, str] = {
     abbr: name.lower().replace(" ", "-") for abbr, name in ABBR_TO_STATE_NAME.items()
 }
 
+STATE_NAME_TO_ABBR: dict[str, str] = {
+    name.upper(): abbr for abbr, name in ABBR_TO_STATE_NAME.items()
+}
+
+
+def normalize_state_abbr(raw: Optional[str]) -> Optional[str]:
+    """Normalize a state abbreviation or full state name to 2-letter uppercase abbreviation."""
+    if not raw:
+        return None
+    s = str(raw).strip().upper()
+    if len(s) == 2 and s in ABBR_TO_STATE_FIPS:
+        return s
+    return STATE_NAME_TO_ABBR.get(s)
+
 
 def normalize_county_fips(
     raw_fips: Optional[str],

@@ -434,6 +434,218 @@ class TestMothballEtlPipeline(unittest.TestCase):
                 },
             )
 
+    def test_ghost_town_and_rural_industrial_sources(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory(prefix="mothball_ghost_etl_test_") as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            out = root / "dist"
+
+            # 1. FEMA + STB abandoned rail corridor (1 structure within 100m, 1 > 500m away)
+            (work / "fema").mkdir(parents=True)
+            (work / "fema" / "grain.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-110.1884, 31.7235]},
+                                "properties": {
+                                    "BUILD_ID": "AZ-GRAIN-1",
+                                    "FIPS": "04003",
+                                    "OCC_CLS": "Industrial",
+                                    "PRIM_OCC": "Grain Elevator",
+                                    "SQFEET": 18000,
+                                    "NAME": "Fairbank Siding Elevator",
+                                },
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-110.2100, 31.7235]},
+                                "properties": {
+                                    "BUILD_ID": "AZ-FAR-2",
+                                    "FIPS": "04003",
+                                    "OCC_CLS": "Industrial",
+                                    "PRIM_OCC": "Warehouse",
+                                    "SQFEET": 12000,
+                                    "NAME": "Far Warehouse",
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (work / "stb_rail").mkdir(parents=True)
+            (work / "stb_rail" / "rail.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {
+                                    "type": "LineString",
+                                    "coordinates": [[-110.1950, 31.7231], [-110.1800, 31.7231]],
+                                },
+                                "properties": {
+                                    "FRAARCID": "9001",
+                                    "STCNTYFIPS": "04003",
+                                    "STATEAB": "AZ",
+                                    "RROWNER1": "SP",
+                                    "SUBDIV": "Benson Branch",
+                                    "NET": "A",
+                                },
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 2. USGS GNIS Historical (ZIP with Populated Place -> ghost_town, Military -> military, Lake -> skipped)
+            (work / "gnis_historical").mkdir(parents=True)
+            gnis_txt = (
+                "feature_id|feature_name|feature_class|state_name|state_numeric|county_name|county_numeric|map_name|date_created|date_edited|prim_lat_dec|prim_long_dec\n"
+                "4533|Fairbank (historical)|Populated Place|Arizona|04|Cochise|003|Fairbank|02/08/1980|06/07/2022|31.7231456|-110.1884107\n"
+                "4534|Camp Wallen (historical)|Military|Arizona|04|Cochise|003|Huachuca|02/08/1980|01/01/2020|31.5600|-110.1400\n"
+                "4535|Dry Lake (historical)|Lake|Arizona|04|Cochise|003|Willcox|02/08/1980||32.1000|-109.8500\n"
+            )
+            with zipfile.ZipFile(work / "gnis_historical" / "hist.zip", "w") as zf:
+                zf.writestr("Text/HistoricalFeatures_National.txt", gnis_txt)
+
+            # 3. Wikidata Ghost Town without closed_date/state_label -> ghost_town
+            (work / "wikidata_closed").mkdir(parents=True)
+            (work / "wikidata_closed" / "ghosts.json").write_text(
+                json.dumps(
+                    {
+                        "results": {
+                            "bindings": [
+                                {
+                                    "item": {"value": "http://www.wikidata.org/entity/Q555001"},
+                                    "itemLabel": {"value": "Gleeson"},
+                                    "coord": {"value": "Point(-109.8308 31.7336)"},
+                                    "instanceLabel": {"value": "ghost town"},
+                                }
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 4. MSHA Abandoned Mines (ZIP latin-1 pipe-delimited: Facility included, Surface skipped)
+            (work / "msha_mines").mkdir(parents=True)
+            msha_txt = (
+                "MINE_ID|CURRENT_MINE_NAME|CURRENT_MINE_TYPE|CURRENT_MINE_STATUS|CURRENT_STATUS_DT|STATE|FIPS_CNTY_CD|FIPS_CNTY_NM|PRIMARY_SIC|LATITUDE|LONGITUDE|NEAREST_TOWN\n"
+                "0200100|Tombstone Mill & Smelter|Facility|Abandoned|05/12/1998|AZ|003|Cochise|Silver Ores|31.7100|-110.0600|Tombstone\n"
+                "0200101|Open Pit Gravel|Surface|Abandoned|05/12/2005|AZ|003|Cochise|Sand & Gravel|31.7200|-110.0700|Tombstone\n"
+            )
+            with zipfile.ZipFile(work / "msha_mines" / "Mines.zip", "w") as zf:
+                zf.writestr("Mines.txt", msha_txt.encode("latin-1"))
+
+            # 5. HIFLD Closed Prisons (Polygon CLOSED included, OPEN skipped)
+            (work / "hifld_prisons").mkdir(parents=True)
+            (work / "hifld_prisons" / "prisons.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {
+                                    "type": "Polygon",
+                                    "coordinates": [
+                                        [
+                                            [-109.550, 31.340],
+                                            [-109.548, 31.340],
+                                            [-109.548, 31.342],
+                                            [-109.550, 31.342],
+                                            [-109.550, 31.340],
+                                        ]
+                                    ],
+                                },
+                                "properties": {
+                                    "FACILITYID": "PR-001",
+                                    "NAME": "Douglas Minimum Annex",
+                                    "ADDRESS": "100 Prison Rd",
+                                    "CITY": "Douglas",
+                                    "STATE": "AZ",
+                                    "COUNTYFIPS": "04003",
+                                    "COUNTY": "Cochise",
+                                    "TYPE": "STATE",
+                                    "STATUS": "CLOSED",
+                                    "SOURCEDATE": 1723507200000,
+                                },
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-109.560, 31.350]},
+                                "properties": {
+                                    "FACILITYID": "PR-002",
+                                    "NAME": "Active Facility",
+                                    "STATE": "AZ",
+                                    "COUNTYFIPS": "04003",
+                                    "STATUS": "OPEN",
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 6. USACE NID CSV with leading metadata line 0
+            (work / "usace_nid").mkdir(parents=True)
+            (work / "usace_nid" / "nid.csv").write_text(
+                "Data Last Updated:,2026-12-03\n"
+                "Dam Name,Other Names,Former Names,NID ID,Primary Purpose,State,County,City,River or Stream Name,Latitude,Longitude,Condition Assessment,Condition Assessment Date,Operational Status,Operational Status Date\n"
+                "San Pedro Old Mill Dam,,Old Mill,AZ00991,Hydroelectric,Arizona,Cochise,Fairbank,San Pedro River,31.7210,-110.1870,Poor,06/18/2020,Not Applicable,05/21/2022\n"
+                "Active Recreation Dam,,,AZ00992,Recreation,Arizona,Cochise,Benson,San Pedro River,31.9600,-110.2900,Satisfactory,06/18/2024,Normal Operations,05/21/2025\n",
+                encoding="utf-8",
+            )
+
+            packs, _ = run_pipeline(
+                work_dir=work,
+                out_dir=out,
+                base_url="https://example.invalid/releases/test",
+                version="2026-12",
+                scrapers_url="https://example.invalid/scrapers.toml",
+            )
+
+            self.assertEqual(len(packs), 1)
+            self.assertEqual(packs[0].filename, "AZ_003.db.zst")
+
+            az_db = root / "AZ_003.db"
+            _decompress_zst(packs[0].path, az_db)
+            conn = sqlite3.connect(az_db)
+            try:
+                rows = dict(conn.execute("SELECT anchor_key, category FROM structures").fetchall())
+                sig_rows = conn.execute("SELECT anchor_key, signal_type, weight FROM signals").fetchall()
+            finally:
+                conn.close()
+
+            self.assertEqual(rows.get("gnis_hist:4533"), "ghost_town")
+            self.assertEqual(rows.get("gnis_hist:4534"), "military")
+            self.assertNotIn("gnis_hist:4535", rows)
+            self.assertEqual(rows.get("wikidata:Q555001"), "ghost_town")
+            self.assertEqual(rows.get("msha:0200100"), "industrial")
+            self.assertNotIn("msha:0200101", rows)
+            self.assertEqual(rows.get("hifld_prison:PR-001"), "industrial")
+            self.assertNotIn("hifld_prison:PR-002", rows)
+            self.assertEqual(rows.get("usace_nid:AZ00991"), "drains")
+            self.assertNotIn("usace_nid:AZ00992", rows)
+
+            sig_by_anchor = {(a, t): w for a, t, w in sig_rows}
+            self.assertEqual(sig_by_anchor.get(("gnis_hist:4533", "gnis_historical_place")), 25)
+            self.assertEqual(sig_by_anchor.get(("msha:0200100", "msha_abandoned_mine")), 35)
+            self.assertEqual(sig_by_anchor.get(("hifld_prison:PR-001", "closed_correctional_facility")), 45)
+            self.assertEqual(sig_by_anchor.get(("usace_nid:AZ00991", "nid_distressed_dam")), 30)
+            self.assertEqual(sig_by_anchor.get(("fema:AZ-GRAIN-1", "orphaned_rail_structure")), 30)
+            self.assertNotIn(("fema:AZ-FAR-2", "orphaned_rail_structure"), sig_by_anchor)
+
 
 if __name__ == "__main__":
     unittest.main()

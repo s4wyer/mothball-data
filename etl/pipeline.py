@@ -21,11 +21,16 @@ from etl.sources.cms_pos import ingest_cms_pos_csv
 from etl.sources.eia_860 import ingest_eia860_csv
 from etl.sources.epa_brownfields import ingest_epa_brownfields
 from etl.sources.fema_structures import ingest_fema_paths
+from etl.sources.gnis_historical import ingest_gnis_historical
+from etl.sources.hifld_prisons import ingest_hifld_prisons
+from etl.sources.msha_mines import ingest_msha_mines
 from etl.sources.nces_ccd import ingest_nces_ccd
 from etl.sources.overture_fsq_closed import ingest_overture_fsq_paths
+from etl.sources.rail_corridor_join import build_orphaned_rail_signals
 from etl.sources.sec_abs_ee import ingest_sec_abs_ee_xml
 from etl.sources.stb_rail import ingest_stb_rail
 from etl.sources.usace_fuds import ingest_usace_fuds
+from etl.sources.usace_nid import ingest_usace_nid
 from etl.sources.wikidata_closed import ingest_wikidata_closed
 
 logger = logging.getLogger("mothball.etl")
@@ -44,6 +49,10 @@ SOURCE_SUBDIRS = (
     "wikidata_closed",
     "cinema_treasures",
     "closed_business_licenses",
+    "gnis_historical",
+    "msha_mines",
+    "hifld_prisons",
+    "usace_nid",
 )
 
 
@@ -244,12 +253,19 @@ def ingest_directory(work_dir: Path) -> NormalizedBatch:
                 batch.extend(res)
 
     stb_dir = work_dir / "stb_rail"
+    stb_paths: list[Path] = []
     if stb_dir.is_dir():
         for p in sorted(stb_dir.iterdir()):
             if p.suffix.lower() in (".geojson", ".json", ".csv"):
+                stb_paths.append(p)
                 res = ingest_stb_rail(p)
                 logger.info("STB/FRA Rail (%s): %d structures, %d signals", p.name, len(res.structures), len(res.signals))
                 batch.extend(res)
+    if fema_structures and stb_paths:
+        orphan_sigs = build_orphaned_rail_signals(fema_structures, stb_paths)
+        if orphan_sigs:
+            logger.info("Rail Corridor Join: %d orphaned rail structure signals", len(orphan_sigs))
+            batch.signals.extend(orphan_sigs)
 
     ov_dir = work_dir / "overture_fsq_closed"
     if ov_dir.is_dir():
@@ -300,6 +316,58 @@ def ingest_directory(work_dir: Path) -> NormalizedBatch:
                 res = ingest_closed_business_licenses(p)
                 logger.info(
                     "Closed Business Licenses (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    gnis_dir = work_dir / "gnis_historical"
+    if gnis_dir.is_dir():
+        for p in sorted(gnis_dir.iterdir()):
+            if p.suffix.lower() in (".zip", ".txt", ".csv"):
+                res = ingest_gnis_historical(p)
+                logger.info(
+                    "GNIS Historical (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    msha_dir = work_dir / "msha_mines"
+    if msha_dir.is_dir():
+        for p in sorted(msha_dir.iterdir()):
+            if p.suffix.lower() in (".zip", ".txt", ".csv"):
+                res = ingest_msha_mines(p)
+                logger.info(
+                    "MSHA Abandoned Mines (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    prisons_dir = work_dir / "hifld_prisons"
+    if prisons_dir.is_dir():
+        for p in sorted(prisons_dir.iterdir()):
+            if p.suffix.lower() in (".geojson", ".json", ".csv"):
+                res = ingest_hifld_prisons(p)
+                logger.info(
+                    "HIFLD Closed Prisons (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    nid_dir = work_dir / "usace_nid"
+    if nid_dir.is_dir():
+        for p in sorted(nid_dir.iterdir()):
+            if p.suffix.lower() == ".csv":
+                res = ingest_usace_nid(p)
+                logger.info(
+                    "USACE NID Dams (%s): %d structures, %d signals",
                     p.name,
                     len(res.structures),
                     len(res.signals),

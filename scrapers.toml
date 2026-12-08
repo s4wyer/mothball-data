@@ -36,6 +36,14 @@ query_template = """
   nwr["abandoned:leisure"];
   nwr["building"="ruins"];
   nwr["ruins"="yes"];
+  nwr["historic"="ruins"];
+  nwr["abandoned:place"];
+  nwr["ghost_town"="yes"];
+  nwr["abandoned:man_made"];
+  nwr["disused:railway"="station"];
+  nwr["abandoned:railway"="station"];
+  nwr["abandoned:aerialway"];
+  nwr["abandoned:aeroway"];
   nwr["man_made"="tunnel"]["access"="no"];
 );
 out center tags 500;
