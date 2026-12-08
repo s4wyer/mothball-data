@@ -1,0 +1,11 @@
+api_version = 1
+id = "mobile_al_stalled_permits"
+name = "City of Mobile, AL — Abandoned Commercial Permits & Stalled Redevelopments"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01097"]
+allowed_hosts = ["mobileal-energovpub.tylerhost.net", "maps.cityofmobile.gov"]
+max_memory_kb = 8192
+timeout_secs = 90
+default_limit = 300

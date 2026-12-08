@@ -12,7 +12,7 @@ updated_at = "2026-12-07T00:00:00Z"
 
 # ---------------------------------------------------------------------------
 # Global OpenStreetMap Overpass Provider (Native Rust, applies to all counties)
-# Automatic fallback mirrors are built into mothballd if the primary returns 5xx.
+# Mothball selects the interpreter and fallback instances from local Overpass settings.
 # ---------------------------------------------------------------------------
 [[scrapers]]
 id = "osm_overpass_abandoned"
@@ -20,23 +20,65 @@ name = "OpenStreetMap Abandoned & Disused Structures"
 kind = "overpass"
 enabled = true
 county_fips = ["*"]
-endpoint = "https://overpass.openstreetmap.fr/api/interpreter"
+endpoint = "https://overpass-api.de/api/interpreter"
 rate_limit_ms = 2000
 query_template = """
 [out:json][timeout:30][bbox:{{south}},{{west}},{{north}},{{east}}];
 (
-  nw["abandoned"="yes"];
-  nw["abandoned:building"];
-  nw["disused:building"];
-  nw["building"="ruins"];
-  nw["ruins"="yes"];
-  nw["man_made"="tunnel"]["access"="no"];
+  nwr["abandoned"="yes"];
+  nwr["abandoned:building"];
+  nwr["disused:building"];
+  nwr["disused:amenity"];
+  nwr["abandoned:amenity"];
+  nwr["disused:shop"];
+  nwr["abandoned:shop"];
+  nwr["disused:leisure"];
+  nwr["abandoned:leisure"];
+  nwr["building"="ruins"];
+  nwr["ruins"="yes"];
+  nwr["man_made"="tunnel"]["access"="no"];
 );
 out center tags 500;
 """
 default_category = "industrial"
 default_signal_type = "osm_abandoned"
 default_weight = 25
+
+# ---------------------------------------------------------------------------
+# On-Device Large-Footprint "POI Vacuum" Detector (Native Rust, all counties)
+# Cross-joins FEMA USA Structures (>= 25k sq ft Commercial/Assembly/Unclassified)
+# against active OSM POIs to flag silent giants inside active commercial corridors.
+# ---------------------------------------------------------------------------
+[[scrapers]]
+id = "on_device_poi_vacuum"
+name = "On-Device Large-Footprint POI Vacuum Detector"
+kind = "poi_vacuum"
+enabled = true
+county_fips = ["*"]
+endpoint = "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0/query"
+rate_limit_ms = 500
+default_category = "zombie_commercial"
+default_signal_type = "poi_vacuum"
+default_weight = 25
+[scrapers.query_params]
+min_sqft = "25000"
+max_structures = "1000"
+
+# ---------------------------------------------------------------------------
+# On-Device Federal Inactive Facilities & Closed Airfields (Native Rust, all counties)
+# Queries EPA ECHO Major Inactive Industrial Facilities + OurAirports Closed US Airfields.
+# ---------------------------------------------------------------------------
+[[scrapers]]
+id = "federal_inactive_facilities"
+name = "EPA ECHO Major Inactive Industrial & Closed US Airfields"
+kind = "federal_inactive"
+enabled = true
+county_fips = ["*"]
+endpoint = "https://echodata.epa.gov/echo/echo_rest_services"
+rate_limit_ms = 500
+default_category = "industrial"
+default_signal_type = "epa_echo_inactive"
+default_weight = 35
 
 # ---------------------------------------------------------------------------
 # Generic Municipal RSS / Atom Blight & Demolition Template (Disabled until configured)

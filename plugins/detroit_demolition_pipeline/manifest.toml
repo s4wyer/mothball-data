@@ -1,6 +1,6 @@
 api_version = 1
 id = "detroit_demolition_pipeline"
-name = "City of Detroit — Demolition Pipeline (Kill Signals)"
+name = "City of Detroit — Demolition Pipeline (Scheduled Demolitions)"
 version = "1.0.0"
 kind = "scraper"
 enabled = true

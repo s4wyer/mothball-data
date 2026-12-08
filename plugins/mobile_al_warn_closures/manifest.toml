@@ -1,0 +1,11 @@
+api_version = 1
+id = "mobile_al_warn_closures"
+name = "City of Mobile, AL — Alabama WARN Act Facility Closures"
+version = "1.0.0"
+kind = "scraper"
+enabled = true
+county_fips = ["01097"]
+allowed_hosts = ["www.madeinalabama.com", "maps.cityofmobile.gov", "nominatim.openstreetmap.org"]
+max_memory_kb = 8192
+timeout_secs = 60
+default_limit = 50

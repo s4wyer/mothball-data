@@ -52,7 +52,7 @@ function fetch(ctx)
             end
 
             local signal_type = "vacant_building_registry"
-            local weight = 30
+            local weight = 35
             local is_kill = false
             local kill_status = nil
 

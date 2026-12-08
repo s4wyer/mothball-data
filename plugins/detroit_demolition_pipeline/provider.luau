@@ -1,4 +1,6 @@
--- City of Detroit Demolition Pipeline (ArcGIS FeatureServer — Kill Signals)
+-- City of Detroit Demolition Pipeline (ArcGIS FeatureServer — Scheduled Demolitions)
+-- Buildings in the pipeline are slated for future demolition (standing high-urgency targets),
+-- not yet razed, so we emit positive `demolition_scheduled` (+40) instead of a Demolished kill.
 
 local function trim(s)
     if type(s) ~= "string" then
@@ -52,10 +54,9 @@ function fetch(ctx)
                 category = "industrial",
                 signal = {
                     signal_key = "plugin:detroit_demolition_pipeline:" .. ext_id,
-                    signal_type = "demolition_permit",
-                    weight = -100,
-                    is_kill_signal = true,
-                    kill_status = "demolished",
+                    signal_type = "demolition_scheduled",
+                    weight = 40,
+                    is_kill_signal = false,
                     summary = summary,
                     observed_at = ctx.today,
                 },

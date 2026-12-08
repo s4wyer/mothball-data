@@ -116,28 +116,41 @@ function fetch(ctx)
                 local p = feat.properties or {}
                 local pno = trim(tostring(p.PermitNo or p.OBJECTID or idx))
                 local desc = trim(tostring(p.PermitDescription or "Demolition"))
-                local observed = trim(tostring(p.IssuedDate or ""))
-                if #observed >= 10 then
-                    observed = string.sub(observed, 1, 10)
-                else
-                    observed = ctx.today
+                local desc_l = string.lower(desc)
+                local pstatus = trim(tostring(p.PermitStatus or ""))
+                local status_l = string.lower(pstatus)
+                local is_partial = string.find(desc_l, "interior", 1, true) ~= nil
+                    or string.find(desc_l, "selective", 1, true) ~= nil
+                    or string.find(desc_l, "partial", 1, true) ~= nil
+                local is_canceled = string.find(status_l, "cancel", 1, true) ~= nil
+                    or string.find(status_l, "void", 1, true) ~= nil
+                if not is_partial and not is_canceled then
+                    local is_completed = string.find(status_l, "complet", 1, true) ~= nil
+                        or string.find(status_l, "final", 1, true) ~= nil
+                        or status_l == "closed"
+                    local observed = trim(tostring(p.IssuedDate or ""))
+                    if #observed >= 10 then
+                        observed = string.sub(observed, 1, 10)
+                    else
+                        observed = ctx.today
+                    end
+                    mothball.emit_lead({
+                        name = "Montgomery Demolition " .. pno,
+                        address = "",
+                        lat = pt.lat,
+                        lon = pt.lon,
+                        category = "industrial",
+                        signal = {
+                            signal_key = "plugin:mgm_demo:" .. pno,
+                            signal_type = if is_completed then "demolition_permit" else "demolition_scheduled",
+                            weight = if is_completed then -100 else 40,
+                            is_kill_signal = is_completed,
+                            kill_status = if is_completed then "demolished" else nil,
+                            summary = "Montgomery AL Demolition Permit " .. pno .. " (" .. desc .. (if pstatus ~= "" then (", status=" .. pstatus) else "") .. ")",
+                            observed_at = observed,
+                        },
+                    })
                 end
-                mothball.emit_lead({
-                    name = "Montgomery Demolition " .. pno,
-                    address = "",
-                    lat = pt.lat,
-                    lon = pt.lon,
-                    category = "industrial",
-                    signal = {
-                        signal_key = "plugin:mgm_demo:" .. pno,
-                        signal_type = "demolition_permit",
-                        weight = -100,
-                        is_kill_signal = true,
-                        kill_status = "demolished",
-                        summary = "Montgomery AL Demolition Permit " .. pno .. " (" .. desc .. ")",
-                        observed_at = observed,
-                    },
-                })
             end
         end
     end

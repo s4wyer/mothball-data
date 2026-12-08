@@ -21,6 +21,26 @@ STATE_FIPS_TO_ABBR: dict[str, str] = {
 
 ABBR_TO_STATE_FIPS: dict[str, str] = {v: k for k, v in STATE_FIPS_TO_ABBR.items()}
 
+ABBR_TO_STATE_NAME: dict[str, str] = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas",
+    "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware",
+    "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii",
+    "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
+    "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine",
+    "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota",
+    "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska",
+    "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico",
+    "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio",
+    "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island",
+    "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas",
+    "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "PR": "Puerto Rico",
+}
+
+ABBR_TO_STATE_SLUG: dict[str, str] = {
+    abbr: name.lower().replace(" ", "-") for abbr, name in ABBR_TO_STATE_NAME.items()
+}
+
 
 def normalize_county_fips(
     raw_fips: Optional[str],
@@ -125,4 +145,66 @@ def resolve_county_fips_by_name(state_abbr: Optional[str], county_name: Optional
     fips = _COUNTY_NAME_LOOKUP.get(key_exact) or _COUNTY_NAME_LOOKUP.get(key_clean)
     if fips:
         return st, fips
+    return None
+
+
+_COUNTY_BOXES: Optional[list[tuple[str, str, float, float, float, float]]] = None
+
+
+def _load_county_boxes() -> list[tuple[str, str, float, float, float, float]]:
+    global _COUNTY_BOXES
+    if _COUNTY_BOXES is not None:
+        return _COUNTY_BOXES
+    boxes: list[tuple[str, str, float, float, float, float]] = []
+    candidates = (
+        Path(__file__).resolve().parent / "data" / "us_counties.tsv",
+        Path(__file__).resolve().parents[2] / "crates" / "mothball-core" / "data" / "us_counties.tsv",
+    )
+    tsv = next((p for p in candidates if p.is_file()), None)
+    if tsv is not None:
+        for line in tsv.read_text(encoding="utf-8").splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 7:
+                try:
+                    boxes.append(
+                        (
+                            parts[0].strip(),
+                            parts[1].strip().upper(),
+                            float(parts[3]),
+                            float(parts[4]),
+                            float(parts[5]),
+                            float(parts[6]),
+                        )
+                    )
+                except ValueError:
+                    continue
+    _COUNTY_BOXES = boxes
+    return boxes
+
+
+def resolve_county_fips_by_coords(
+    lat: Optional[float],
+    lon: Optional[float],
+    state_abbr: Optional[str] = None,
+) -> Optional[tuple[str, str]]:
+    """Resolve (lat, lon) -> (state_abbr, 5-digit FIPS) using Census county bounding boxes."""
+    if not valid_coords(lat, lon):
+        return None
+    assert lat is not None and lon is not None
+    st_filter = state_abbr.strip().upper() if state_abbr and state_abbr.strip() else None
+    if st_filter and st_filter not in ABBR_TO_STATE_FIPS:
+        st_filter = None
+
+    best: Optional[tuple[float, str, str]] = None
+    for fips, abbr, min_lat, max_lat, min_lon, max_lon in _load_county_boxes():
+        if st_filter and abbr != st_filter:
+            continue
+        if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+            c_lat = 0.5 * (min_lat + max_lat)
+            c_lon = 0.5 * (min_lon + max_lon)
+            dist2 = (lat - c_lat) ** 2 + (lon - c_lon) ** 2
+            if best is None or dist2 < best[0]:
+                best = (dist2, abbr, fips)
+    if best is not None:
+        return best[1], best[2]
     return None

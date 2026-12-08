@@ -78,26 +78,33 @@ function fetch(ctx)
                 local pid = trim(tostring(p.PermitID or p.OBJECTID or idx))
                 local addr = trim(tostring(p.Address or ""))
                 local dtype = trim(tostring(p.DemolitionType or "Demolition"))
-                local observed = ctx.today
-                if type(p.Permit_Issue_DateTime) == "number" then
-                    observed = mothball.format_epoch_ms(p.Permit_Issue_DateTime)
+                local work = trim(tostring(p.TypeOfWork or ""))
+                local demo_hay = string.lower(dtype .. " " .. work)
+                local is_partial = string.find(demo_hay, "interior", 1, true) ~= nil
+                    or string.find(demo_hay, "partial", 1, true) ~= nil
+                    or string.find(demo_hay, "selective", 1, true) ~= nil
+                if not is_partial then
+                    local observed = ctx.today
+                    if type(p.Permit_Issue_DateTime) == "number" then
+                        observed = mothball.format_epoch_ms(p.Permit_Issue_DateTime)
+                    end
+                    mothball.emit_lead({
+                        name = if addr ~= "" then addr else ("Huntsville Demo Permit #" .. pid),
+                        address = if addr ~= "" then (addr .. ", Huntsville, AL") else "",
+                        lat = pt.lat,
+                        lon = pt.lon,
+                        category = "industrial",
+                        signal = {
+                            signal_key = "plugin:hsv_demo:" .. pid,
+                            signal_type = "demolition_permit",
+                            weight = -100,
+                            is_kill_signal = true,
+                            kill_status = "demolished",
+                            summary = "Huntsville AL Demolition Permit #" .. pid .. " (" .. dtype .. ")",
+                            observed_at = observed,
+                        },
+                    })
                 end
-                mothball.emit_lead({
-                    name = if addr ~= "" then addr else ("Huntsville Demo Permit #" .. pid),
-                    address = if addr ~= "" then (addr .. ", Huntsville, AL") else "",
-                    lat = pt.lat,
-                    lon = pt.lon,
-                    category = "industrial",
-                    signal = {
-                        signal_key = "plugin:hsv_demo:" .. pid,
-                        signal_type = "demolition_permit",
-                        weight = -100,
-                        is_kill_signal = true,
-                        kill_status = "demolished",
-                        summary = "Huntsville AL Demolition Permit #" .. pid .. " (" .. dtype .. ")",
-                        observed_at = observed,
-                    },
-                })
             end
         end
     end

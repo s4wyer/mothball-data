@@ -235,6 +235,205 @@ class TestMothballEtlPipeline(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_new_closed_venue_and_commercial_etl_sources_for_mobile(self) -> None:
+        """Verify Overture/FSQ active-POI suppression, Wikidata, Cinema Treasures, and Closed Licenses."""
+        with tempfile.TemporaryDirectory(prefix="mothball_etl_mobile_") as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            out = root / "dist"
+
+            # 1. Overture/FSQ closed POIs:
+            #    - Carmike 14 (permanently_closed, 0 active POIs nearby -> INCLUDED)
+            #    - Strip-mall closed shop with an active open shop 10m away -> SUPPRESSED
+            #    - FSQ closed Gayfer's department store (date_closed set -> INCLUDED)
+            (work / "overture_fsq_closed").mkdir(parents=True)
+            (work / "overture_fsq_closed" / "overture_sample.jsonl").write_text(
+                "\n".join(
+                    [
+                        json.dumps(
+                            {
+                                "id": "ov-carmike-14",
+                                "names": {"primary": "Carmike 14"},
+                                "categories": {"primary": "cinema"},
+                                "operating_status": "permanently_closed",
+                                "addresses": [
+                                    {
+                                        "freeform": "4900 Government Blvd",
+                                        "locality": "Mobile",
+                                        "region": "AL",
+                                        "postcode": "36693",
+                                    }
+                                ],
+                                "lat": 30.6174,
+                                "lon": -88.1599,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "id": "ov-old-bookstore",
+                                "names": {"primary": "Old Bookstore"},
+                                "categories": {"primary": "department_store"},
+                                "operating_status": "permanently_closed",
+                                "addresses": [{"freeform": "3200 Airport Blvd", "region": "AL"}],
+                                "lat": 30.67585,
+                                "lon": -88.12213,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "id": "ov-active-replacement",
+                                "names": {"primary": "Men's Wearhouse"},
+                                "categories": {"primary": "clothing_store"},
+                                "operating_status": "open",
+                                "addresses": [{"freeform": "3200 Airport Blvd", "region": "AL"}],
+                                "lat": 30.67590,
+                                "lon": -88.12210,
+                            }
+                        ),
+                        json.dumps(
+                            {
+                                "fsq_place_id": "fsq-gayfers-dt",
+                                "name": "Gayfer's Downtown",
+                                "fsq_category_labels": ["Retail > Department Store"],
+                                "date_closed": "1985-10-01",
+                                "address": "165 Dauphin St",
+                                "locality": "Mobile",
+                                "region": "AL",
+                                "latitude": 30.6912,
+                                "longitude": -88.0421,
+                            }
+                        ),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            # 2. Wikidata Closed Venues:
+            #    - Hank Aaron Stadium (closed 2019, not demolished -> INCLUDED)
+            #    - Village 6 Theatre (state=Q56556915 demolished -> EXCLUDED)
+            (work / "wikidata_closed").mkdir(parents=True)
+            (work / "wikidata_closed" / "mobile_wd.json").write_text(
+                json.dumps(
+                    {
+                        "results": {
+                            "bindings": [
+                                {
+                                    "item": {"value": "http://www.wikidata.org/entity/Q14679126"},
+                                    "itemLabel": {"value": "Hank Aaron Stadium"},
+                                    "coord": {"value": "Point(-88.11687 30.64574)"},
+                                    "closed": {"value": "2019-09-02T00:00:00Z"},
+                                    "instanceLabel": {"value": "baseball venue"},
+                                },
+                                {
+                                    "item": {"value": "http://www.wikidata.org/entity/Q41559034"},
+                                    "itemLabel": {"value": "Village 6 Theatre"},
+                                    "coord": {"value": "Point(-88.14043 30.67206)"},
+                                    "closed": {"value": "1997-01-16T00:00:00Z"},
+                                    "state": {"value": "http://www.wikidata.org/entity/Q56556915"},
+                                    "stateLabel": {"value": "demolished or destroyed"},
+                                },
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 3. Cinema Treasures:
+            #    - Carmike 14 (Closed -> INCLUDED)
+            #    - Air Sho Drive-In (demolished=True -> EXCLUDED)
+            (work / "cinema_treasures").mkdir(parents=True)
+            (work / "cinema_treasures" / "al_mobile.geojson").write_text(
+                json.dumps(
+                    {
+                        "type": "FeatureCollection",
+                        "features": [
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-88.159931, 30.617396]},
+                                "properties": {
+                                    "theater_id": "42106",
+                                    "name": "Carmike 14",
+                                    "address": "4900 Government Boulevard, Mobile, AL 36693",
+                                    "status": "Closed",
+                                },
+                            },
+                            {
+                                "type": "Feature",
+                                "geometry": {"type": "Point", "coordinates": [-88.081129, 30.756394]},
+                                "properties": {
+                                    "theater_id": "16196",
+                                    "name": "Air Sho Drive-In",
+                                    "address": "41 Chieftain Way, Mobile, AL 36610",
+                                    "status": "Closed",
+                                    "demolished": True,
+                                },
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 4. Closed Business Licenses:
+            #    - 165 Dauphin St: 1 closed license, 0 active -> INCLUDED
+            #    - 201 Dauphin St: 1 closed + 1 active -> SUPPRESSED
+            (work / "closed_business_licenses").mkdir(parents=True)
+            (work / "closed_business_licenses" / "mobile_licenses.csv").write_text(
+                "license_id,business_name,address,state,lat,lon,status,closed_date\n"
+                "LIC-100,Gayfers Downtown,165 Dauphin St,AL,30.6912,-88.0421,Closed,1985-10-01\n"
+                "LIC-200,Old Cafe,201 Dauphin St,AL,30.6913,-88.0429,Expired,2022-01-01\n"
+                "LIC-201,Dauphin Market,201 Dauphin St,AL,30.6913,-88.0429,Active,\n",
+                encoding="utf-8",
+            )
+
+            packs, _ = run_pipeline(
+                work_dir=work,
+                out_dir=out,
+                base_url="https://example.invalid/releases/test",
+                version="2026-12",
+                scrapers_url="https://example.invalid/scrapers.toml",
+            )
+
+            self.assertEqual(len(packs), 1)
+            self.assertEqual(packs[0].filename, "AL_097.db.zst")
+
+            al_db = root / "AL_097.db"
+            _decompress_zst(packs[0].path, al_db)
+            conn = sqlite3.connect(al_db)
+            try:
+                anchors = {
+                    row[0]
+                    for row in conn.execute("SELECT anchor_key FROM structures").fetchall()
+                }
+                sig_types = {
+                    row[0]
+                    for row in conn.execute("SELECT signal_type FROM signals").fetchall()
+                }
+            finally:
+                conn.close()
+
+            self.assertEqual(
+                anchors,
+                {
+                    "overture_places:ov-carmike-14",
+                    "fsq_os_places:fsq-gayfers-dt",
+                    "wikidata:Q14679126",
+                    "cinema_treasures:42106",
+                    "closed_license:LIC-100",
+                },
+            )
+            self.assertEqual(
+                sig_types,
+                {
+                    "closed_poi_corroborated",
+                    "wikidata_closed_venue",
+                    "closed_venue_directory",
+                    "closed_business_license",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

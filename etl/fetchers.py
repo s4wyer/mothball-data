@@ -37,11 +37,13 @@ except ImportError:  # pragma: no cover - stdlib fallback for minimal environmen
     requests = None  # type: ignore[assignment]
     HTTPAdapter = None  # type: ignore[assignment]
 
-from etl.counties import ABBR_TO_STATE_FIPS
+from etl.counties import ABBR_TO_STATE_FIPS, ABBR_TO_STATE_NAME, ABBR_TO_STATE_SLUG
+from etl.sources.cinema_treasures import parse_cinema_treasures_html
 from etl.sources.epa_brownfields import EPA_BROWNFIELDS_ARCGIS_URL
 from etl.sources.fema_structures import FEMA_ARCGIS_ENDPOINT
 from etl.sources.stb_rail import BTS_ABANDONED_RAIL_ENDPOINT
 from etl.sources.usace_fuds import USACE_FUDS_ARCGIS_URL
+from etl.sources.wikidata_closed import WIKIDATA_SPARQL_ENDPOINT
 
 logger = logging.getLogger("mothball.etl.fetchers")
 
@@ -518,6 +520,171 @@ def fetch_sec_abs_ee(work_dir: Path, max_filings: int = 5) -> list[Path]:
     return saved
 
 
+def fetch_cinema_treasures(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+    max_pages_per_state: int = 15,
+) -> Optional[Path]:
+    """Fetch standing closed theaters from Cinema Treasures by subtracting demolished IDs per state."""
+    limit = _effective_limit(max_records)
+    target_states = [s.upper() for s in (states or sorted(ABBR_TO_STATE_SLUG.keys())) if s.upper() in ABBR_TO_STATE_SLUG]
+
+    def _scrape_status(state_slug: str, status: str) -> list[dict]:
+        collected: list[dict] = []
+        seen_ids: set[str] = set()
+        for page in range(1, max_pages_per_state + 1):
+            qs = f"status={status}" if page == 1 else f"status={status}&page={page}"
+            url = f"https://cinematreasures.org/theaters/united-states/{state_slug}?{qs}"
+            try:
+                raw_html = _http_get_bytes(url, timeout=30).decode("utf-8", "replace")
+            except Exception as e:
+                logger.warning("Cinema Treasures fetch failed for %s (%s p.%d): %s", state_slug, status, page, e)
+                break
+            rows = parse_cinema_treasures_html(raw_html)
+            if not rows:
+                break
+            new_count = 0
+            for r in rows:
+                if r["theater_id"] not in seen_ids:
+                    seen_ids.add(r["theater_id"])
+                    collected.append(r)
+                    new_count += 1
+            if new_count == 0 or f"page={page + 1}" not in raw_html:
+                break
+            time.sleep(0.2)
+        return collected
+
+    features: list[dict] = []
+    for st in target_states:
+        if limit is not None and len(features) >= limit:
+            break
+        slug = ABBR_TO_STATE_SLUG[st]
+        closed_rows = _scrape_status(slug, "closed")
+        demo_rows = _scrape_status(slug, "demolished")
+        demo_ids = {r["theater_id"] for r in demo_rows}
+        for r in closed_rows:
+            if r["theater_id"] in demo_ids:
+                continue
+            r["state_abbr"] = r.get("state_abbr") or st
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [r["lon"], r["lat"]]},
+                    "properties": r,
+                }
+            )
+            if limit is not None and len(features) >= limit:
+                break
+
+    out = work_dir / "cinema_treasures" / "live_cinema_treasures.geojson"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"type": "FeatureCollection", "features": features}), encoding="utf-8")
+    logger.info("Fetched %d standing closed Cinema Treasures theaters -> %s", len(features), out)
+    return out
+
+
+def fetch_wikidata_closed(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Fetch US venues with Wikidata P3999 official closure dates (excluding demolished/destroyed)."""
+    limit = _effective_limit(max_records) or 5000
+    sparql = f"""
+SELECT DISTINCT ?item ?itemLabel ?coord ?closed ?state ?stateLabel ?instanceLabel WHERE {{
+  ?item wdt:P17 wd:Q30 ;
+        wdt:P625 ?coord ;
+        wdt:P3999 ?closed .
+  OPTIONAL {{ ?item wdt:P5816 ?state . }}
+  OPTIONAL {{ ?item wdt:P31 ?instance . }}
+  FILTER(!BOUND(?state) || (?state != wd:Q56556915 && ?state != wd:Q19860854))
+  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+}}
+LIMIT {limit}
+"""
+    qs = urllib.parse.urlencode({"query": sparql, "format": "json"})
+    url = f"{WIKIDATA_SPARQL_ENDPOINT}?{qs}"
+    raw = _http_get_bytes(url, timeout=60)
+    data = json.loads(raw.decode("utf-8", "replace"))
+    out = work_dir / "wikidata_closed" / "live_wikidata_closed.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data), encoding="utf-8")
+    bindings = (data.get("results") or {}).get("bindings") or []
+    logger.info("Fetched %d Wikidata closed US venues -> %s", len(bindings), out)
+    return out
+
+
+def fetch_overture_places_closed(
+    work_dir: Path,
+    states: Optional[list[str]] = None,
+    max_records: Optional[int] = None,
+) -> Optional[Path]:
+    """Discover latest Overture Maps release via STAC and extract closed US POIs using DuckDB (optional)."""
+    try:
+        import duckdb  # type: ignore
+    except ImportError:
+        logger.info(
+            "Skipping live Overture S3 Parquet fetch (optional 'duckdb' package not installed); "
+            "place pre-exported Overture/FSQ GeoJSON/JSONL/CSV files in %s/overture_fsq_closed/ to ingest.",
+            work_dir,
+        )
+        return None
+
+    catalog = _http_get_json("https://stac.overturemaps.org/catalog.json", timeout=30)
+    release_links = [
+        lnk.get("title") or lnk.get("href", "")
+        for lnk in (catalog.get("links") or [])
+        if lnk.get("rel") == "child"
+    ]
+    releases = sorted(
+        (re.search(r"20\d{2}-\d{2}-\d{2}\.\d+", str(r)).group(0) for r in release_links if re.search(r"20\d{2}-\d{2}-\d{2}\.\d+", str(r))),
+        reverse=True,
+    )
+    if not releases:
+        raise RuntimeError("Could not discover Overture release version from STAC catalog")
+    latest = releases[0]
+    s3_glob = f"s3://overturemaps-us-west-2/release/{latest}/theme=places/type=place/*"
+
+    limit = _effective_limit(max_records) or 50000
+    state_sql = ""
+    if states:
+        quoted = ",".join(f"'{s.upper()}'" for s in states)
+        state_sql = f"AND addresses[1].region IN ({quoted})"
+
+    con = duckdb.connect()
+    con.execute("INSTALL spatial; LOAD spatial; INSTALL httpfs; LOAD httpfs; SET s3_region='us-west-2';")
+    rows = con.execute(
+        f"""
+        SELECT
+            id,
+            names.primary AS name,
+            categories.primary AS primary_category,
+            operating_status,
+            addresses[1].freeform AS address,
+            addresses[1].locality AS locality,
+            addresses[1].region AS region,
+            addresses[1].postcode AS postcode,
+            ST_Y(geometry) AS lat,
+            ST_X(geometry) AS lon
+        FROM read_parquet('{s3_glob}', filename=false, hive_partitioning=1)
+        WHERE addresses[1].country = 'US'
+          AND operating_status IN ('permanently_closed', 'open')
+          {state_sql}
+        LIMIT {limit}
+        """
+    ).fetchall()
+    cols = ["id", "name", "primary_category", "operating_status", "address", "locality", "region", "postcode", "lat", "lon"]
+
+    out = work_dir / "overture_fsq_closed" / f"overture_{latest}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(dict(zip(cols, row))) + "\n")
+    logger.info("Fetched %d Overture Places rows (%s) -> %s", len(rows), latest, out)
+    return out
+
+
 def fetch_all_live_sources(
     work_dir: Path,
     states: Optional[list[str]] = None,
@@ -528,7 +695,18 @@ def fetch_all_live_sources(
     selected = (
         {s.strip().lower() for s in only_sources if s.strip()}
         if only_sources
-        else {"fema", "usace_fuds", "epa_brownfields", "stb_rail", "nces_ccd", "cms_pos", "eia_860", "sec_abs_ee"}
+        else {
+            "fema",
+            "usace_fuds",
+            "epa_brownfields",
+            "stb_rail",
+            "nces_ccd",
+            "cms_pos",
+            "eia_860",
+            "sec_abs_ee",
+            "cinema_treasures",
+            "wikidata_closed",
+        }
     )
     results: dict[str, str] = {}
 
@@ -541,6 +719,9 @@ def fetch_all_live_sources(
         ("cms_pos", lambda: fetch_cms_pos(work_dir)),
         ("eia_860", lambda: fetch_eia_860(work_dir)),
         ("sec_abs_ee", lambda: fetch_sec_abs_ee(work_dir, max_filings=25)),
+        ("cinema_treasures", lambda: fetch_cinema_treasures(work_dir, states=states, max_records=max_per_source)),
+        ("wikidata_closed", lambda: fetch_wikidata_closed(work_dir, states=states, max_records=max_per_source)),
+        ("overture_fsq_closed", lambda: fetch_overture_places_closed(work_dir, states=states, max_records=max_per_source)),
     ]
 
     active_jobs = [(name, fn) for name, fn in jobs if name in selected]

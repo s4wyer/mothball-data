@@ -15,14 +15,18 @@ from etl.fetchers import fetch_all_live_sources
 from etl.manifest import build_manifest, write_manifest
 from etl.schema import NormalizedBatch
 from etl.slicer import BuiltPack, slice_to_county_packs
+from etl.sources.cinema_treasures import ingest_cinema_treasures
+from etl.sources.closed_business_licenses import ingest_closed_business_licenses
 from etl.sources.cms_pos import ingest_cms_pos_csv
 from etl.sources.eia_860 import ingest_eia860_csv
 from etl.sources.epa_brownfields import ingest_epa_brownfields
 from etl.sources.fema_structures import ingest_fema_paths
 from etl.sources.nces_ccd import ingest_nces_ccd
+from etl.sources.overture_fsq_closed import ingest_overture_fsq_paths
 from etl.sources.sec_abs_ee import ingest_sec_abs_ee_xml
 from etl.sources.stb_rail import ingest_stb_rail
 from etl.sources.usace_fuds import ingest_usace_fuds
+from etl.sources.wikidata_closed import ingest_wikidata_closed
 
 logger = logging.getLogger("mothball.etl")
 
@@ -36,6 +40,10 @@ SOURCE_SUBDIRS = (
     "sec_abs_ee",
     "nces_ccd",
     "stb_rail",
+    "overture_fsq_closed",
+    "wikidata_closed",
+    "cinema_treasures",
+    "closed_business_licenses",
 )
 
 
@@ -178,6 +186,7 @@ def ingest_directory(work_dir: Path) -> NormalizedBatch:
     """Ingest all Tier 1 federal source files located in structured subdirs of work_dir."""
     batch = NormalizedBatch()
 
+    fema_structures = []
     fema_dir = work_dir / "fema"
     if fema_dir.is_dir():
         fema_paths = sorted(
@@ -186,6 +195,7 @@ def ingest_directory(work_dir: Path) -> NormalizedBatch:
         if fema_paths:
             res = ingest_fema_paths(fema_paths)
             logger.info("FEMA USA Structures: %d structures", len(res.structures))
+            fema_structures = list(res.structures)
             batch.extend(res)
 
     eia_dir = work_dir / "eia_860"
@@ -239,6 +249,61 @@ def ingest_directory(work_dir: Path) -> NormalizedBatch:
             if p.suffix.lower() in (".geojson", ".json", ".csv"):
                 res = ingest_stb_rail(p)
                 logger.info("STB/FRA Rail (%s): %d structures, %d signals", p.name, len(res.structures), len(res.signals))
+                batch.extend(res)
+
+    ov_dir = work_dir / "overture_fsq_closed"
+    if ov_dir.is_dir():
+        ov_paths = sorted(
+            p
+            for p in ov_dir.iterdir()
+            if p.suffix.lower() in (".geojson", ".json", ".jsonl", ".ndjson", ".csv", ".parquet")
+        )
+        if ov_paths:
+            res = ingest_overture_fsq_paths(ov_paths, footprint_anchors=fema_structures or None)
+            logger.info(
+                "Overture/FSQ Closed POIs: %d structures, %d signals",
+                len(res.structures),
+                len(res.signals),
+            )
+            batch.extend(res)
+
+    wd_dir = work_dir / "wikidata_closed"
+    if wd_dir.is_dir():
+        for p in sorted(wd_dir.iterdir()):
+            if p.suffix.lower() in (".json", ".geojson", ".jsonl", ".ndjson", ".csv"):
+                res = ingest_wikidata_closed(p)
+                logger.info(
+                    "Wikidata Closed Venues (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    ct_dir = work_dir / "cinema_treasures"
+    if ct_dir.is_dir():
+        for p in sorted(ct_dir.iterdir()):
+            if p.suffix.lower() in (".geojson", ".json", ".csv", ".html", ".htm"):
+                res = ingest_cinema_treasures(p)
+                logger.info(
+                    "Cinema Treasures (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
+                batch.extend(res)
+
+    lic_dir = work_dir / "closed_business_licenses"
+    if lic_dir.is_dir():
+        for p in sorted(lic_dir.iterdir()):
+            if p.suffix.lower() in (".geojson", ".json", ".csv"):
+                res = ingest_closed_business_licenses(p)
+                logger.info(
+                    "Closed Business Licenses (%s): %d structures, %d signals",
+                    p.name,
+                    len(res.structures),
+                    len(res.signals),
+                )
                 batch.extend(res)
 
     return batch
